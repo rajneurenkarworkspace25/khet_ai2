@@ -1,7 +1,6 @@
 from flask import Flask, request, jsonify
 from flask_cors import CORS
 import pandas as pd
-from prophet import Prophet
 import datetime
 import numpy as np
 
@@ -21,27 +20,41 @@ seasonal_data, historical_data = load_and_prep_data()
 def generate_forecast(crop_name):
     # 1. Filter historical data for the specific crop
     df_crop = historical_data[historical_data['Commodity'].str.contains(crop_name, case=False)].copy()
-    df_crop['ds'] = pd.to_datetime(df_crop['Price Date'])
-    df_crop['y'] = df_crop['Modal_Price']
-
-    # 2. Train the Prophet Model
+    
     if len(df_crop) < 2:
         raise ValueError(f"Not enough historical data found for crop: {crop_name}")
         
-    model = Prophet(yearly_seasonality=True, daily_seasonality=False)
-    model.fit(df_crop[['ds', 'y']])
+    df_crop['ds'] = pd.to_datetime(df_crop['Price Date'])
+    df_crop['y'] = df_crop['Modal_Price']
+    
+    # Sort by date
+    df_crop = df_crop.sort_values('ds')
 
+    # 2. Simple Linear Regression (Replaces Prophet to prevent Render OOM crashes)
+    # Convert dates to ordinal numbers for regression
+    x = df_crop['ds'].map(datetime.datetime.toordinal).values
+    y = df_crop['y'].values
+    
+    # Fit a 1st degree polynomial (line)
+    z = np.polyfit(x, y, 1)
+    p = np.poly1d(z)
+    
     # 3. Create 7-day future dates
-    future = model.make_future_dataframe(periods=7)
-    forecast = model.predict(future)
+    last_date = df_crop['ds'].iloc[-1]
+    results = []
     
-    # 4. Extract only the future 7 days and convert to a list of dictionaries
-    results = forecast.tail(7)[['ds', 'yhat']].to_dict('records')
-    
-    # Format the dates for JSON
-    for item in results:
-        item['ds'] = item['ds'].strftime('%Y-%m-%d')
-        item['yhat'] = round(item['yhat'], 2)
+    for i in range(1, 8):
+        future_date = last_date + datetime.timedelta(days=i)
+        predicted_val = p(future_date.toordinal())
+        
+        # Add some slight simulated daily seasonality (±1%)
+        seasonality = predicted_val * np.random.uniform(-0.01, 0.01)
+        final_val = predicted_val + seasonality
+        
+        results.append({
+            'ds': future_date.strftime('%Y-%m-%d'),
+            'yhat': round(max(0, final_val), 2) # ensure price isn't negative
+        })
         
     return results
 
